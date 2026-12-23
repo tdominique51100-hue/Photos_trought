@@ -1,0 +1,66 @@
+name: Installateur Windows
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - run: python tools/fetch_models.py
+      - name: Tests
+        run: python -m pytest -q
+      - name: Logiciel
+        run: pyinstaller --noconfirm packaging/photos_trought.spec
+      - name: Installateur
+        shell: pwsh
+        run: |
+          $find = { Get-ChildItem "C:\Program Files*\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 }
+          $iscc = & $find
+          if (-not $iscc) { choco install innosetup -y --no-progress; $iscc = & $find }
+          & $iscc.FullName packaging\installateur.iss
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Installer, essayer, désinstaller
+        shell: pwsh
+        run: |
+          $app = "$env:RUNNER_TEMP\Zoé\Photos Trought"
+          $src = "$env:RUNNER_TEMP\Été en vrac"; $dst = "$env:RUNNER_TEMP\Été classé"
+          $p = Start-Process dist\PhotosTrought-Installation.exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/DIR=`"$app`"" -Wait -PassThru
+          if ($p.ExitCode) { throw "installation : $($p.ExitCode)" }
+          New-Item -ItemType Directory $src | Out-Null
+          Copy-Item tests\data\astronaute.jpg "$src\IMG_20230815_142530.jpg"
+          Copy-Item tests\data\astronaute.jpg "$src\copie.jpg"
+          python -c "import sys; from PIL import Image; import pillow_heif; pillow_heif.register_heif_opener(); Image.open('tests/data/astronaute.jpg').transpose(0).save(sys.argv[1])" "$src\iphone 2022-12-28.heic"
+          $p = Start-Process "$app\PhotosTrought.exe" -ArgumentList "--auto-test","`"$src`"","`"$dst`"","rapport.json" -Wait -PassThru
+          Get-Content rapport.json -Encoding utf8
+          Get-ChildItem $dst -Recurse -File | ForEach-Object FullName
+          if ($p.ExitCode) { throw "essai : $($p.ExitCode)" }
+          $r = Get-Content rapport.json -Raw -Encoding utf8 | ConvertFrom-Json
+          if ($r.photos -ne 3 -or $r.doublons -ne 1 -or $r.rangees -ne 2 -or $r.erreurs -ne 0) { throw "résultat inattendu" }
+          if (-not (Get-ChildItem "$dst\Personnes\Personne 1\2023\*.jpg")) { throw "visage non reconnu" }
+          # Démarrage normal : la fenêtre doit rester ouverte.
+          $p = Start-Process "$app\PhotosTrought.exe" -PassThru
+          Start-Sleep 12
+          $p.Refresh()
+          if ($p.HasExited) { throw "le logiciel s'est fermé tout seul" }
+          "Fenêtre : $($p.MainWindowTitle)"
+          if ($p.MainWindowTitle -ne "Photos Trought") { throw "fenêtre absente" }
+          Stop-Process $p; $p.WaitForExit()
+          $p = Start-Process "$app\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES" -Wait -PassThru
+          if ($p.ExitCode) { throw "désinstallation : $($p.ExitCode)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PhotosTrought-Installation
+          path: dist/PhotosTrought-Installation.exe
+          if-no-files-found: error
