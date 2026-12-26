@@ -1,4 +1,6 @@
 """Fenêtre principale : étapes à gauche, écran courant à droite."""
+import time
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QMainWindow, QMessageBox, QProgressBar, QPushButton,
                                QStackedWidget, QVBoxLayout, QWidget)
@@ -47,7 +49,22 @@ class Window(QMainWindow):
         line.addWidget(side)
         line.addWidget(self.stack, 1)
         self.setCentralWidget(center)
-        self.show_page(0)
+        if lib.needs_upgrade():
+            self.show_page(0)
+            self.run_task("Mise à jour de ta bibliothèque", lambda lib, *a: lib.upgrade(*a),
+                          lambda _: self.resume(), can_stop=False)
+        else:
+            self.resume()
+
+    def resume(self):
+        """Rouvre le logiciel sur l'écran où l'utilisateur s'était arrêté."""
+        page = int(self.lib.get("page", "0"))
+        if not (0 < page < len(self.pages) and self.count_photos() and self.lib.analysis_done(self.root)):
+            page = 0
+        # Base 1.0 : la page n'était pas notée, on va à la première étape inachevée.
+        if not self.lib.get("page") and self.count_photos() and self.lib.analysis_done(self.root):
+            page = self.next_todo(1)
+        self.show_page(page)
 
     @property
     def root(self):
@@ -79,7 +96,7 @@ class Window(QMainWindow):
         """Nombre d'éléments en attente pour chaque étape."""
         root = self.root
         return [0, self.lib.one("SELECT COUNT(*) FROM near_groups WHERE root=? AND resolved=0", root)[0],
-                sum(not r["name"] and not r["ignored"] for r in people.listing(self.lib, root)),
+                people.unnamed_count(self.lib, root),
                 self.lib.one("""SELECT COUNT(*) FROM events e WHERE root=? AND locked=0
                                 AND EXISTS(SELECT 1 FROM photos WHERE event_id=e.id)""", root)[0], 0]
 
@@ -94,13 +111,17 @@ class Window(QMainWindow):
             b.setEnabled(self.task is None and (i == 0 or ready))
 
     def show_page(self, i):
+        if not self.lib.needs_upgrade():
+            self.lib.set("page", str(i))
         self.stack.setCurrentIndex(i)
         for k, b in enumerate(self.steps):
             b.setChecked(k == i)
         self.update_steps()
         self.pages[i].refresh()
 
-    def run_task(self, title, fn, on_done):
+    def run_task(self, title, fn, on_done, can_stop=True):
+        self.stop.setVisible(can_stop)
+        self.started = None
         self.busy_title.setText(title)
         self.busy_text.setText("Préparation…")
         self.bar.setRange(0, 0)
@@ -128,7 +149,18 @@ class Window(QMainWindow):
     def on_progress(self, done, total, text):
         self.bar.setRange(0, total)
         self.bar.setValue(done)
-        self.busy_text.setText(f"{done} sur {total} · {text}" if total else text)
+        if not total:
+            self.started = None
+            return self.busy_text.setText(text)
+        now = time.monotonic()
+        if self.started is None or done < self.started[1]:
+            self.started = now, done
+        spent, made, left = now - self.started[0], done - self.started[1], ""
+        if spent > 10 and made:
+            minutes = spent / made * (total - done) / 60
+            left = (" · moins d'une minute restante" if minutes < 1 else f" · environ {minutes:.0f} min restantes"
+                    if minutes < 90 else f" · environ {minutes / 60:.0f} h restantes")
+        self.busy_text.setText(f"{done} sur {total}{left}\n{text}")
 
     def cancel(self):
         if self.task:
@@ -138,6 +170,7 @@ class Window(QMainWindow):
 
     def closeEvent(self, event):
         if self.task:
+            self.hide()   # la fenêtre se ferme tout de suite, la photo en cours se termine derrière
             self.task.stop.set()
             self.task.wait()
         event.accept()

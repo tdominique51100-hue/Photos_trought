@@ -4,7 +4,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 
 from . import geo
-from .library import ACTIVE
+from .library import ACTIVE, THUMB
 
 VACANCES, FAMILLE = "Vacances", "Famille"
 AWAY_KM = 60
@@ -12,8 +12,8 @@ GAP_AWAY = timedelta(days=3)
 GAP_HOME = timedelta(hours=36)
 MONTHS = ("janvier février mars avril mai juin juillet août septembre octobre novembre décembre").split()
 
-PEOPLE_COUNT = """(SELECT COUNT(*) FROM faces f LEFT JOIN people pe ON pe.id=f.person_id
-                   WHERE f.photo_id=p.id AND COALESCE(pe.ignored,0)=0)"""
+PEOPLE_COUNT = """(SELECT COUNT(*) FROM faces f WHERE f.photo_id=p.id
+                   AND (f.person_id IS NULL OR f.person_id NOT IN (SELECT id FROM people WHERE ignored=1)))"""
 
 
 def season(day: datetime) -> str:
@@ -37,7 +37,7 @@ def home_of(photos):
 def is_away(photo, home):
     if home is None or photo["lat"] is None:
         return None
-    return bool(geo.distance_km(photo["lat"], photo["lon"], *home) > AWAY_KM)
+    return geo.km(photo["lat"], photo["lon"], *home) > AWAY_KM
 
 
 def _photos(lib, root):
@@ -55,19 +55,20 @@ def rebuild(lib, root):
     home = home_of(photos)
     locked = lib.q("SELECT * FROM events WHERE root=? AND locked=1", root)
     locked_ids = {e["id"] for e in locked}
-    groups, undated, updates = [], defaultdict(list), []
+    # Sur des dizaines de milliers de photos, seules les différences sont écrites sur le disque.
+    groups, undated, target = [], defaultdict(list), {}
     for p in photos:
         if p["event_id"] in locked_ids:
             continue
         away = is_away(p, home)
-        updates.append((None, p["id"]))
+        target[p["id"]] = None
         if p["people"] < 2 and not away:
             continue
         if not p["taken"]:
             folder = os.path.dirname(p["path"])
             known = next((e for e in locked if e["folder"] == folder), None)
             if known:
-                updates.append((known["id"], p["id"]))
+                target[p["id"]] = known["id"]
             else:
                 undated[folder].append(p)
             continue
@@ -76,7 +77,7 @@ def rebuild(lib, root):
         known = next((e for e in locked if e["start"] and e["start"][:10] <= day <= e["end"][:10]
                       and not (e["kind"] == VACANCES and away is False)), None)
         if known:
-            updates.append((known["id"], p["id"]))
+            target[p["id"]] = known["id"]
             continue
         when, g = datetime.fromisoformat(p["taken"]), groups[-1] if groups else None
         if g:
@@ -90,8 +91,20 @@ def rebuild(lib, root):
         if g["away"] is None:
             g["away"] = away
     with lib.db:
-        lib.db.execute("DELETE FROM events WHERE root=? AND locked=0", (root,))
-        lib.db.executemany("UPDATE photos SET event_id=? WHERE id=?", updates)
+        old = {e["id"]: e for e in lib.q("SELECT * FROM events WHERE root=? AND locked=0", root)}
+
+        def put(kind, label, start, end, folder, lat, lon, found):
+            """Réutilise l'événement de la première photo s'il n'est pas déjà pris, sinon en crée un."""
+            values = (kind, label, start, end, folder, lat, lon)
+            e = old.pop(found[0]["event_id"], None)
+            if e is None:
+                eid = _insert(lib, root, *values)
+            else:
+                eid = e["id"]
+                if tuple(e[k] for k in ("kind", "label", "start", "end", "folder", "lat", "lon")) != values:
+                    lib.db.execute("""UPDATE events SET kind=?, label=?, start=?, end=?, folder=?, lat=?, lon=?
+                                      WHERE id=?""", (*values, eid))
+            target.update((p["id"], eid) for p in found)
         for g in groups:
             located = [p for p in g["photos"] if p["lat"] is not None]
             lat, lon = (located[len(located) // 2][k] for k in ("lat", "lon")) if located else (None, None)
@@ -101,16 +114,17 @@ def rebuild(lib, root):
                 label = (geo.places(lat, lon) or [""])[0]
             elif any(p["taken"][5:10] in ("12-24", "12-25") for p in g["photos"]):
                 label = "Noël"
-            _insert(lib, root, kind, label, start, end, None, lat, lon, g["photos"])
+            put(kind, label, start, end, None, lat, lon, g["photos"])
         for folder, members in sorted(undated.items()):
-            _insert(lib, root, FAMILLE, "", None, None, folder, None, None, members)
+            put(FAMILLE, "", None, None, folder, None, None, members)
+        lib.db.executemany("UPDATE photos SET event_id=? WHERE id=?",
+                           [(target[p["id"]], p["id"]) for p in photos if p["id"] in target and target[p["id"]] != p["event_id"]])
+        lib.db.executemany("DELETE FROM events WHERE id=?", [(i,) for i in old])
 
 
-def _insert(lib, root, kind, label, start, end, folder, lat, lon, members):
-    eid = lib.db.execute("INSERT INTO events(root, kind, label, start, end, folder, lat, lon) VALUES(?,?,?,?,?,?,?,?)",
+def _insert(lib, root, kind, label, start, end, folder, lat, lon):
+    return lib.db.execute("INSERT INTO events(root, kind, label, start, end, folder, lat, lon) VALUES(?,?,?,?,?,?,?,?)",
                          (root, kind, label, start, end, folder, lat, lon)).lastrowid
-    lib.db.executemany("UPDATE photos SET event_id=? WHERE id=?", [(eid, p["id"]) for p in members])
-    return eid
 
 
 def listing(lib, root):
@@ -119,7 +133,7 @@ def listing(lib, root):
 
 
 def members(lib, event_id):
-    return lib.q(f"""SELECT p.id, p.path, p.taken, p.thumb FROM photos p WHERE p.event_id=? AND {ACTIVE}
+    return lib.q(f"""SELECT p.id, p.path, p.taken, {THUMB} thumb FROM photos p WHERE p.event_id=? AND {ACTIVE}
                      ORDER BY p.taken, p.path""", event_id)
 
 
@@ -164,7 +178,8 @@ def split(lib, event_id, photo_ids) -> int:
         dates = [p["taken"] for p in photos if p["taken"]]
         return (min(dates), max(dates)) if dates else (event["start"], event["end"])
     with lib.db:
-        new = _insert(lib, event["root"], event["kind"], "", *span(moved), None, event["lat"], event["lon"], moved)
+        new = _insert(lib, event["root"], event["kind"], "", *span(moved), None, event["lat"], event["lon"])
+        lib.db.executemany("UPDATE photos SET event_id=? WHERE id=?", [(new, p["id"]) for p in moved])
         lib.db.execute("UPDATE events SET locked=1 WHERE id=?", (new,))
         lib.db.execute("UPDATE events SET start=?, end=?, locked=1 WHERE id=?", (*span(left), event_id))
     return new

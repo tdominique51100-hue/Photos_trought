@@ -1,5 +1,7 @@
 """Démarrage. « --auto-test source destination rapport.json » déroule tout le parcours sans l'utilisateur."""
+import faulthandler
 import json
+import multiprocessing
 import sys
 import tempfile
 import traceback
@@ -63,6 +65,8 @@ def main():
     app.setStyleSheet(STYLE)
     app.setWindowIcon(QIcon(str(Path(__file__).parent / "data" / "icone.ico")))
 
+    library = Library(default_path())
+
     def crash(kind, value, tb):
         text = "".join(traceback.format_exception(kind, value, tb))
         log = default_path().with_name("erreurs.log")
@@ -70,10 +74,13 @@ def main():
             f.write(text + "\n")
         QMessageBox.critical(None, "Photos Trought", f"Une erreur inattendue s'est produite.\n{value}\n\nDétails : {log}")
     sys.excepthook = crash
-    window = Window(Library(default_path()))
+    faulthandler_log = open(default_path().with_name("erreurs.log"), "a", encoding="utf-8")
+    faulthandler.enable(faulthandler_log)
+    window = Window(library)
     window.show()
     return app.exec()
 
 
 if __name__ == "__main__":
+    multiprocessing.freeze_support()   # les processus d'analyse relancent ce même programme
     sys.exit(main())

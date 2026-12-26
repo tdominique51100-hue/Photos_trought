@@ -86,3 +86,18 @@ def test_missing_source_shows_message(win, tmp_path):
     win.pages[0].analyse()
     wait(win)
     assert "introuvable" in win.messages[-1]
+
+
+def test_reopens_where_the_user_stopped(win):
+    win.pages[0].analyse()
+    wait(win)
+    win.show_page(3)
+    win.close()
+    lib = Library(win.lib.path)
+    again = Window(lib)
+    assert again.stack.currentWidget() is again.pages[3]
+    lib.set("analyse:" + again.root, "0")          # analyse interrompue
+    third = Window(lib)
+    assert third.stack.currentWidget() is third.pages[0]
+    assert third.pages[0].start.text() == "Reprendre l'analyse"
+    lib.close()

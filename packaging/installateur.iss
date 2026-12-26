@@ -2,7 +2,7 @@
 [Setup]
 AppId={{7D0B5C0E-3B7C-4E0C-9C53-2A8B6B0F5E11}
 AppName=Photos Trought
-AppVersion=1.0.0
+AppVersion=1.1.0
 AppPublisher=Photos Trought
 DefaultDirName={autopf}\Photos Trought
 DefaultGroupName=Photos Trought

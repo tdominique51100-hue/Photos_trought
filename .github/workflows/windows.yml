@@ -49,6 +49,11 @@ jobs:
           $r = Get-Content rapport.json -Raw -Encoding utf8 | ConvertFrom-Json
           if ($r.photos -ne 3 -or $r.doublons -ne 1 -or $r.rangees -ne 2 -or $r.erreurs -ne 0) { throw "résultat inattendu" }
           if (-not (Get-ChildItem "$dst\Personnes\Personne 1\2023\*.jpg")) { throw "visage non reconnu" }
+          # Mise à jour : une bibliothèque 1.0 en cours de travail, puis une réinstallation par-dessus.
+          python tests\bibliotheque_v1.py creer
+          if ($LASTEXITCODE) { throw "base 1.0" }
+          $p = Start-Process dist\PhotosTrought-Installation.exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/DIR=`"$app`"" -Wait -PassThru
+          if ($p.ExitCode) { throw "réinstallation : $($p.ExitCode)" }
           # Démarrage normal : la fenêtre doit rester ouverte.
           $p = Start-Process "$app\PhotosTrought.exe" -PassThru
           Start-Sleep 12
@@ -57,8 +62,12 @@ jobs:
           "Fenêtre : $($p.MainWindowTitle)"
           if ($p.MainWindowTitle -ne "Photos Trought") { throw "fenêtre absente" }
           Stop-Process $p; $p.WaitForExit()
+          python tests\bibliotheque_v1.py verifier
+          if ($LASTEXITCODE) { throw "travail perdu à la mise à jour" }
           $p = Start-Process "$app\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES" -Wait -PassThru
           if ($p.ExitCode) { throw "désinstallation : $($p.ExitCode)" }
+          python tests\bibliotheque_v1.py verifier
+          if ($LASTEXITCODE) { throw "travail perdu à la désinstallation" }
       - uses: actions/upload-artifact@v4
         with:
           name: PhotosTrought-Installation

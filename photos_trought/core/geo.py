@@ -1,4 +1,5 @@
 """Du GPS au nom de lieu, sans Internet (données GeoNames, CC BY 4.0)."""
+import math
 from functools import lru_cache
 from pathlib import Path
 
@@ -30,6 +31,13 @@ def distance_km(lat1, lon1, lat2, lon2):
     return 12742 * np.arcsin(np.sqrt(np.clip(h, 0, 1)))
 
 
+def km(lat1, lon1, lat2, lon2) -> float:
+    """distance_km pour un seul couple de points, sans le coût de numpy."""
+    a, b, c, d = map(math.radians, (lat1, lon1, lat2, lon2))
+    h = math.sin((c - a) / 2) ** 2 + math.cos(a) * math.cos(c) * math.sin((d - b) / 2) ** 2
+    return 12742 * math.asin(math.sqrt(min(1, h)))
+
+
 @lru_cache(1)
 def _load():
     z = np.load(DATA / "geo.npz")
@@ -38,6 +46,7 @@ def _load():
     return z["lat"], z["lon"], z["region"], names, regions
 
 
+@lru_cache(4096)
 def places(lat, lon) -> list[str]:
     """[région, ville, pays] du point, sans répétition ; liste vide en pleine mer."""
     lats, lons, region, names, regions = _load()

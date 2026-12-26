@@ -3,13 +3,14 @@ import os
 from collections import Counter, defaultdict
 from datetime import datetime
 
-from PySide6.QtCore import QDate, QSize, Qt, QUrl
+from PySide6.QtCore import QDate, QPoint, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QCompleter, QDateEdit, QFileDialog, QFrame, QHBoxLayout,
                                QLineEdit, QListWidget, QListWidgetItem, QRadioButton, QScrollArea,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ..core import dedupe, events, geo, organizer, people, planner, scanner
+from ..core.library import THUMB
 from .common import Grid, button, label, pixmap, plural, size_text
 
 ROLE = Qt.ItemDataRole.UserRole
@@ -91,8 +92,16 @@ class HomePage(Page):
     def refresh(self):
         self.start.setEnabled(bool(self.source.text() and self.dest.text()))
         n = self.win.count_photos()
-        self.state.setText(f"{plural(n, 'photo déjà analysée', 'photos déjà analysées')}. "
-                           "Relancer l'analyse ne traite que les nouveautés." if n else "")
+        done = plural(n, "photo déjà analysée", "photos déjà analysées")
+        if not n:
+            self.start.setText("Analyser les photos")
+            self.state.setText("")
+        elif self.lib.analysis_done(self.win.root):
+            self.start.setText("Chercher de nouvelles photos")
+            self.state.setText(f"{done}. Seules les nouvelles photos seront traitées.")
+        else:
+            self.start.setText("Reprendre l'analyse")
+            self.state.setText(f"L'analyse n'était pas terminée : {done}. Elles ne seront pas refaites.")
 
     def analyse(self):
         root, dest = self.win.root, self.dest.text()
@@ -102,6 +111,7 @@ class HomePage(Page):
             return self.win.warn(str(e))
 
         def work(lib, progress, cancelled):
+            lib.set("analyse:" + root, "0")
             result = scanner.scan(lib, root, dest, progress, cancelled)
             if not result.cancelled:
                 progress(0, 0, "Recherche des doublons…")
@@ -111,6 +121,8 @@ class HomePage(Page):
                 progress(0, 0, "Recherche des périodes…")
                 events.rebuild(lib, root)
                 result.cancelled = cancelled()
+                if not result.cancelled:
+                    lib.set("analyse:" + root, "1")
             return result
         self.win.run_task("Analyse des photos", work, self.analysed)
 
@@ -159,13 +171,13 @@ class DuplicatesPage(Page):
         inside = QWidget()
         line = QHBoxLayout(inside)
         line.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        for p in self.lib.q("""SELECT p.*, m.keep FROM near_members m JOIN photos p ON p.id=m.photo_id
+        for p in self.lib.q(f"""SELECT p.*, {THUMB} preview, m.keep FROM near_members m JOIN photos p ON p.id=m.photo_id
                                WHERE m.group_id=? ORDER BY m.keep DESC, p.w*p.h DESC""", self.group or 0):
             card = QFrame(objectName="card")
             card.setFixedWidth(276)
             box = QVBoxLayout(card)
             image = label()
-            image.setPixmap(pixmap(p["thumb"]))
+            image.setPixmap(pixmap(p["preview"]))
             image.setAlignment(Qt.AlignmentFlag.AlignCenter)
             image.setFixedHeight(244)
             box.addWidget(image)
@@ -210,7 +222,13 @@ class PeoplePage(Page):
         self.list = QListWidget()
         self.list.setIconSize(QSize(52, 52))
         self.list.setFixedWidth(280)
+        self.list.setUniformItemSizes(True)
         self.list.currentItemChanged.connect(lambda *_: self.show_person())
+        # Des milliers de personnes possibles : seuls les portraits visibles sont chargés.
+        self.portraits = QTimer(self, singleShot=True, interval=30)
+        self.portraits.timeout.connect(self.load_portraits)
+        self.list.verticalScrollBar().valueChanged.connect(lambda *_: self.portraits.start())
+        self.list.verticalScrollBar().rangeChanged.connect(lambda *_: self.portraits.start())
         line.addWidget(self.list)
         right = QVBoxLayout()
         right.setSpacing(12)
@@ -231,20 +249,30 @@ class PeoplePage(Page):
         right.addWidget(self.faces, 1)
         self.separate = button("Ce n'est pas la même personne : séparer les visages choisis", self.detach)
         self.row(self.separate, None, button("Continuer", lambda: self.win.show_page(3), True), parent=right)
+        blank = pixmap(None).scaled(52, 52)
+        blank.fill(Qt.GlobalColor.transparent)
+        self.blank = QIcon(blank)
         self.icons, self.named, self.guessed = {}, None, None
 
-    def refresh(self, select=None, row=0):
-        self.named = None
+    def load_portraits(self):
+        i = self.list.indexAt(self.list.viewport().rect().topLeft() + QPoint(8, 8)).row()
+        for row in range(max(i, 0), min(max(i, 0) + 30, self.list.count())):
+            item = self.list.item(row)
+            pid = item.data(ROLE)
+            if pid not in self.icons:
+                self.icons[pid] = QIcon(pixmap(people.portrait(self.lib, pid)))
+            item.setIcon(self.icons[pid])
+
+    def refresh(self, select=None, row=None):
+        if row is None:   # arrivée sur l'écran : les visages ont pu changer depuis
+            self.named, self.icons, row = None, {}, 0
         rows = people.listing(self.lib, self.win.root)
         self.list.blockSignals(True)
         self.list.clear()
         target = min(row, len(rows) - 1)
         for i, r in enumerate(rows):
             text = r["name"] or ("Ignoré" if r["ignored"] else "Qui est-ce ?")
-            key = r["id"], len(r["crop"] or b"")
-            if key not in self.icons:
-                self.icons[key] = QIcon(pixmap(r["crop"]))
-            item = QListWidgetItem(self.icons[key], f"{text}\n{plural(r['n'], 'photo')}")
+            item = QListWidgetItem(self.icons.get(r["id"], self.blank), f"{text}\n{plural(r['n'], 'photo')}")
             item.setData(ROLE, r["id"])
             self.list.addItem(item)
             if r["id"] == select:
@@ -256,6 +284,7 @@ class PeoplePage(Page):
         completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         completer.setFilterMode(Qt.MatchFlag.MatchContains)
         self.name.setCompleter(completer)
+        self.portraits.start()
         self.show_person()
 
     def current(self):
@@ -276,10 +305,10 @@ class PeoplePage(Page):
             return
         self.name.setText(person["name"] or "")
         self.skip.setVisible(not person["name"] and not person["ignored"])
-        rows = self.lib.q("""SELECT f.id, f.crop, p.path FROM faces f JOIN photos p ON p.id=f.photo_id
+        rows = self.lib.q("""SELECT f.id, p.path FROM faces f JOIN photos p ON p.id=f.photo_id
             WHERE f.person_id=? AND p.root=? AND p.missing=0 AND p.dup_of IS NULL ORDER BY f.score DESC""", pid, self.win.root)
         for r in rows[:self.MAX_FACES]:
-            self.faces.add(r["crop"], r["id"], r["path"])
+            self.faces.add(self.lib.one("SELECT crop FROM faces WHERE id=?", r["id"])[0], r["id"], r["path"])
         self.count.setText(plural(len(rows), "visage regroupé", "visages regroupés") +
                            (f", les {self.MAX_FACES} plus nets sont affichés." if len(rows) > self.MAX_FACES else "."))
         if not person["name"] and not person["ignored"]:
@@ -295,8 +324,15 @@ class PeoplePage(Page):
         n = len(self.faces.selectedItems())
         self.separate.setEnabled(0 < n < self.faces.count())
 
-    def _after(self, was_unknown, pid):
+    def _after(self, was_unknown, pid, *changed):
         """Après un nom donné, passe à l'inconnu suivant ; après une correction, reste sur la personne."""
+        for i in changed:   # seules les personnes touchées sont recalculées
+            self.icons.pop(i, None)
+            person = self.lib.one("SELECT name FROM people WHERE id=?", i)
+            if self.named is not None:
+                self.named.pop(i, None)
+                if person and person["name"]:
+                    self.named[i] = person["name"], people.centroid(self.lib, i)
         self.win.update_steps()
         self.refresh(None if was_unknown else pid, max(0, self.list.currentRow()) if was_unknown else 0)
 
@@ -308,19 +344,21 @@ class PeoplePage(Page):
         old = self.lib.one("SELECT name FROM people WHERE id=?", pid)["name"]
         if not name.strip() and not old:
             return self.win.warn("Écris un nom, ou choisis « Inconnu, à ignorer ».")
-        self._after(not old, people.rename(self.lib, pid, name))
+        final = people.rename(self.lib, pid, name)
+        self._after(not old, final, pid, final)
 
     def accept_guess(self):
         self.save(self.guessed)
 
     def ignore(self):
-        people.ignore(self.lib, self.current())
-        self._after(True, None)
+        pid = self.current()
+        people.ignore(self.lib, pid)
+        self._after(True, None, pid)
 
     def detach(self):
+        pid = self.current()
         new = people.detach(self.lib, self.faces.chosen())
-        self.win.update_steps()
-        self.refresh(new)
+        self._after(False, new, pid, new)
 
     def open_face(self, item):
         open_path(item.toolTip())
@@ -382,8 +420,10 @@ class EventsPage(Page):
         self.row(self.split_button, None, button("Continuer", lambda: self.win.show_page(4), True), parent=right)
         self.event = None
 
-    def refresh(self, select=None, row=0):
-        events.rebuild(self.lib, self.win.root)
+    def refresh(self, select=None, row=None):
+        if row is None:   # arrivée sur l'écran ; ensuite, chaque clic ne touche que sa période
+            events.rebuild(self.lib, self.win.root)
+            row = 0
         rows = events.listing(self.lib, self.win.root)
         self.list.blockSignals(True)
         self.list.clear()
@@ -478,11 +518,11 @@ class EventsPage(Page):
         self.refresh(self.event["id"] if was_locked else None, row)
 
     def merge(self):
-        self.refresh(events.merge(self.lib, [i.data(ROLE) for i in self.list.selectedItems()]))
+        self.refresh(events.merge(self.lib, [i.data(ROLE) for i in self.list.selectedItems()]), 0)
 
     def split(self):
         try:
-            self.refresh(events.split(self.lib, self.event["id"], self.photos.chosen()))
+            self.refresh(events.split(self.lib, self.event["id"], self.photos.chosen()), 0)
         except ValueError as e:
             self.win.warn(str(e))
 
@@ -554,7 +594,7 @@ class PreviewPage(Page):
             return
         path = item.data(0, ROLE)
         ids = [p for f, group in self.folders.items() if f == path or f.startswith(path + "/") for p in group][:60]
-        for r in self.lib.q(f"SELECT thumb, id, path FROM photos WHERE id IN ({','.join('?' * len(ids))}) ORDER BY taken", *ids):
+        for r in self.lib.q(f"SELECT {THUMB} thumb, p.id, p.path FROM photos p WHERE p.id IN ({','.join('?' * len(ids))}) ORDER BY taken", *ids):
             self.photos.add(r["thumb"], r["id"], r["path"])
 
     def organize(self):

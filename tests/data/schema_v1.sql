@@ -1,0 +1,21 @@
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS people(id INTEGER PRIMARY KEY, name TEXT, ignored INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS events(
+  id INTEGER PRIMARY KEY, root TEXT NOT NULL, kind TEXT NOT NULL, label TEXT NOT NULL DEFAULT '',
+  start TEXT, end TEXT, folder TEXT, lat REAL, lon REAL,
+  locked INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS photos(
+  id INTEGER PRIMARY KEY, root TEXT NOT NULL, path TEXT NOT NULL, size INTEGER, mtime REAL, sha TEXT,
+  status TEXT NOT NULL, taken TEXT, date_src TEXT, lat REAL, lon REAL, w INTEGER, h INTEGER,
+  dhash BLOB, tiny BLOB, thumb BLOB, dup_of INTEGER, event_id INTEGER,
+  missing INTEGER NOT NULL DEFAULT 0, UNIQUE(root, path));
+CREATE INDEX IF NOT EXISTS photos_sha ON photos(root, sha);
+CREATE TABLE IF NOT EXISTS faces(
+  id INTEGER PRIMARY KEY, photo_id INTEGER NOT NULL, emb BLOB NOT NULL, crop BLOB, score REAL, person_id INTEGER);
+CREATE INDEX IF NOT EXISTS faces_photo ON faces(photo_id);
+CREATE INDEX IF NOT EXISTS faces_person ON faces(person_id);
+CREATE TABLE IF NOT EXISTS near_groups(id INTEGER PRIMARY KEY, root TEXT NOT NULL, resolved INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS near_members(group_id INTEGER, photo_id INTEGER, keep INTEGER NOT NULL, PRIMARY KEY(group_id, photo_id));
+CREATE TABLE IF NOT EXISTS copies(
+  dest TEXT NOT NULL, photo_id INTEGER NOT NULL, src TEXT NOT NULL, rel TEXT NOT NULL,
+  sha TEXT, size INTEGER, mtime_ns INTEGER, PRIMARY KEY(dest, photo_id));

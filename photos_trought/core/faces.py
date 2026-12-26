@@ -13,6 +13,7 @@ except AttributeError:
 
 ANALYSIS_SIDE = 1280   # côté maximal de l'image analysée
 MIN_FACE = 28          # largeur minimale, en pixels de l'image analysée
+QUICK_FACE = 60        # largeur suffisante, en demi-taille, pour se passer de la pleine taille
 MAIN_RATIO = 0.35      # en dessous de cette part du plus grand visage : passant à l'arrière-plan
 
 
@@ -29,14 +30,24 @@ class FaceEngine:
         self.recognizer = cv2.FaceRecognizerSF.create(
             "onnx", _buffer("face_recognition_sface_2021dec.onnx"), empty)
 
+    def _detect(self, bgr):
+        self.detector.setInputSize((bgr.shape[1], bgr.shape[0]))
+        return self.detector.detect(bgr)[1]
+
     def find(self, rgb: np.ndarray):
         """Retourne [(empreinte float32[128] normée, vignette RGB, score)] des visages principaux."""
         bgr = np.ascontiguousarray(rgb[:, :, ::-1])
         h, w = bgr.shape[:2]
         if min(h, w) < 32:
             return []
-        self.detector.setInputSize((w, h))
-        _, found = self.detector.detect(bgr)
+        # D'abord en demi-taille, quatre fois plus rapide. Si le plus grand visage y est assez large, tous ceux
+        # que l'on garde (MAIN_RATIO) y sont encore nets ; sinon on recommence en pleine taille.
+        found = self._detect(cv2.resize(bgr, (w // 2, h // 2), interpolation=cv2.INTER_AREA)) if max(h, w) > 800 else None
+        if found is not None and max(f[2] for f in found) >= QUICK_FACE:
+            found[:, 0:14:2] *= w / (w // 2)
+            found[:, 1:14:2] *= h / (h // 2)
+        else:
+            found = self._detect(bgr)
         if found is None:
             return []
         largest = max(f[2] for f in found)

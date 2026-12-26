@@ -107,8 +107,9 @@ def _purge(lib):
     lib.db.execute("DELETE FROM people WHERE NOT EXISTS(SELECT 1 FROM faces WHERE person_id=people.id)")
 
 
-def _centroid(lib, person_id):
-    rows = lib.q("SELECT emb FROM faces WHERE person_id=?", person_id)
+def centroid(lib, person_id):
+    """Empreinte moyenne, calculée sur les visages les plus nets."""
+    rows = lib.q("SELECT emb FROM faces WHERE person_id=? ORDER BY score DESC LIMIT 200", person_id)
     if not rows:
         return None
     total = np.sum([_vec(r[0]) for r in rows], axis=0)
@@ -116,13 +117,13 @@ def _centroid(lib, person_id):
 
 
 def named_centroids(lib):
-    return {r["id"]: (r["name"], _centroid(lib, r["id"]))
+    return {r["id"]: (r["name"], centroid(lib, r["id"]))
             for r in lib.q("SELECT id, name FROM people WHERE name IS NOT NULL")}
 
 
 def suggest(lib, person_id, named=None):
     """Nom de la personne connue la plus ressemblante, ou None."""
-    me = _centroid(lib, person_id)
+    me = centroid(lib, person_id)
     named = named_centroids(lib) if named is None else named
     scores = [(float(v @ me), name) for pid, (name, v) in named.items()
               if pid != person_id and v is not None] if me is not None else []
@@ -157,10 +158,20 @@ def detach(lib, face_ids) -> int:
     return pid
 
 
+def portrait(lib, person_id):
+    row = lib.one("SELECT crop FROM faces WHERE person_id=? ORDER BY score DESC LIMIT 1", person_id)
+    return row and row[0]
+
+
+def unnamed_count(lib, root) -> int:
+    return lib.one("""SELECT COUNT(*) FROM people pe WHERE pe.name IS NULL AND pe.ignored=0 AND EXISTS(
+        SELECT 1 FROM faces f JOIN photos p ON p.id=f.photo_id
+        WHERE f.person_id=pe.id AND p.root=? AND p.missing=0 AND p.dup_of IS NULL)""", root)[0]
+
+
 def listing(lib, root):
     """Personnes présentes dans ce dossier : sans nom d'abord, puis nommées, puis ignorées."""
-    return lib.q("""SELECT pe.id, pe.name, pe.ignored, COUNT(DISTINCT f.photo_id) n,
-        (SELECT crop FROM faces x WHERE x.person_id=pe.id ORDER BY x.score DESC LIMIT 1) crop
+    return lib.q("""SELECT pe.id, pe.name, pe.ignored, COUNT(DISTINCT f.photo_id) n
         FROM people pe JOIN faces f ON f.person_id=pe.id JOIN photos p ON p.id=f.photo_id
         WHERE p.root=? AND p.missing=0 AND p.dup_of IS NULL GROUP BY pe.id
         ORDER BY pe.ignored, pe.name IS NOT NULL, n DESC, pe.id""", root)

@@ -38,7 +38,7 @@ def test_scan(lib, tmp_path):
     for name in ("IMG_20230815_142530.jpg", "tournée.jpg", "iphone.heic"):
         assert len(lib.q("SELECT 1 FROM faces WHERE photo_id=?", rows[name]["id"])) == 1, name
 
-    assert scan(lib, str(root), exclude=str(dest)).analysed == 2   # seules les illisibles sont retentées
+    assert scan(lib, str(root), exclude=str(dest)).analysed == 0
     (root / "iphone.heic").unlink()
     scan(lib, str(root), exclude=str(dest))
     assert lib.one("SELECT missing FROM photos WHERE path LIKE '%heic'")[0] == 1

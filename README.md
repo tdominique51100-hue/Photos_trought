@@ -31,6 +31,9 @@ Sans visage/2023/
 
 On peut changer un nom ou ajouter des photos, puis ranger à nouveau : les copies sont reclassées, pas refaites.
 
+Pour mettre à jour, installe la nouvelle version par-dessus l'ancienne : les noms, les lieux et les photos déjà analysées
+sont conservés, et le logiciel se rouvre là où tu t'étais arrêté.
+
 Les vidéos et les fichiers RAW ne sont pas traités. Les données du logiciel (noms, visages, vignettes) sont dans
 `%LOCALAPPDATA%\PhotosTrought` ; la désinstallation les laisse en place.
 
